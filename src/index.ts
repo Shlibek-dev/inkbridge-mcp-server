@@ -235,20 +235,20 @@ function buildServer(env: Env) {
   return server;
 }
 
-// --- Worker Entrypoint with Bearer Token Guard ---
+// --- Worker Entrypoint with Secret-Path Auth (No OAuth required on Free tier) ---
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const authHeader = request.headers.get("Authorization") || "";
-    const expected = `Bearer ${env.MCP_AUTH_TOKEN}`;
+    const url = new URL(request.url);
+    const expectedPath = `/mcp/${env.MCP_AUTH_TOKEN}`;
 
-    if (!env.MCP_AUTH_TOKEN || authHeader !== expected) {
-      return new Response(JSON.stringify({ error: "Unauthorized" }), {
-        status: 401,
+    if (!env.MCP_AUTH_TOKEN || !url.pathname.startsWith(expectedPath)) {
+      return new Response(JSON.stringify({ error: "Not Found" }), {
+        status: 404,
         headers: { "Content-Type": "application/json" },
       });
     }
 
     const server = buildServer(env);
-    return createMcpHandler(server, { route: "/mcp" })(request, env, ctx);
+    return createMcpHandler(server, { route: expectedPath })(request, env, ctx);
   },
 };
