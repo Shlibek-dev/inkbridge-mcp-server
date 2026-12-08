@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "inkbridge-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "GITHUB_OWNER": "YOUR_GITHUB_USERNAME",
+    "GITHUB_REPO": "YOUR_MARKDOWN_VAULT_REPO",
+    "GITHUB_BRANCH": "main"
+  }
+}
