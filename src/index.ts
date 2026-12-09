@@ -53,10 +53,10 @@ function buildServer(env: Env) {
   const server = new McpServer(
     {
       name: "InkBridge MCP",
-      version: "1.0.0",
+      version: "1.1.0",
     },
     {
-      instructions: `GitHub Markdown (.md) vault connector for ${repoSlug} (branch: ${branchName}). Use these tools whenever reading, diffing, patching, or writing Markdown (.md) files in the configured GitHub repository. Prefer get_recent_changes for delta diffs, patch_md_file for targeted edits, and write_md_file with mode 'append' for adding to logs or notes.`,
+      instructions: `GitHub Markdown (.md) vault connector for ${repoSlug} (branch: ${branchName}). Use these tools whenever searching, reading, diffing, patching, or writing Markdown (.md) files in the configured GitHub repository. Prefer search_md_vault to locate keywords across files, get_recent_changes for delta diffs, patch_md_file for targeted edits, and write_md_file with mode 'append' for adding to logs or notes.`,
     }
   );
 
@@ -85,7 +85,119 @@ function buildServer(env: Env) {
     }
   );
 
-  // 2. READ: Fetch full file content + blob SHA (use once per file, then use diffs)
+  // 2. SEARCH: Fast keyword/line search across .md files without reading full files into context
+  server.tool(
+    "search_md_vault",
+    `Search for text or keywords across all Markdown (.md) files in the GitHub repository (${repoSlug}) and return only matching file paths, line numbers, and snippets without reading entire files.`,
+    {
+      query: z.string().min(1).describe("Keyword or phrase to search for across .md files"),
+      case_sensitive: z
+        .boolean()
+        .default(false)
+        .describe("Whether the search should match exact uppercase/lowercase (default: false)"),
+      max_results: z
+        .number()
+        .int()
+        .min(1)
+        .max(50)
+        .default(25)
+        .describe("Maximum number of matching lines/snippets to return (default: 25)"),
+    },
+    async ({ query, case_sensitive, max_results }) => {
+      const branch = branchName;
+      const ref = await ghFetch(env, `/git/ref/heads/${branch}`);
+      const headSha: string = ref.object.sha;
+      const tree = await ghFetch(env, `/git/trees/${headSha}?recursive=1`);
+      const mdBlobs = (tree.tree || []).filter(
+        (item: any) => item.type === "blob" && item.path.endsWith(".md")
+      );
+
+      // Tier 1: Direct parallel blob scan (zero indexing delay; safe within 50-subrequest free limit)
+      if (mdBlobs.length <= 45) {
+        const needle = case_sensitive ? query : query.toLowerCase();
+        const hits: string[] = [];
+
+        // Fetch blobs in batches of 6 to respect simultaneous connection limits cleanly
+        for (let i = 0; i < mdBlobs.length && hits.length < max_results; i += 6) {
+          const batch = mdBlobs.slice(i, i + 6);
+          const blobs = await Promise.all(
+            batch.map((item: any) => ghFetch(env, `/git/blobs/${item.sha}`))
+          );
+
+          for (let j = 0; j < batch.length && hits.length < max_results; j++) {
+            const filePath: string = batch[j].path;
+            const text = decodeBase64(blobs[j].content || "");
+            const lines = text.split(/\r?\n/);
+
+            for (let lineIdx = 0; lineIdx < lines.length && hits.length < max_results; lineIdx++) {
+              const line = lines[lineIdx];
+              const haystack = case_sensitive ? line : line.toLowerCase();
+              if (haystack.includes(needle)) {
+                const trimmed = line.trim().slice(0, 220);
+                hits.push(`${filePath}:${lineIdx + 1}: ${trimmed}`);
+              }
+            }
+          }
+        }
+
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                hits.length > 0
+                  ? `GitHub Repo: ${repoSlug} | Query: "${query}" (${hits.length} match${hits.length === 1 ? "" : "es"})\n${hits.join("\n")}`
+                  : `GitHub Repo: ${repoSlug} | Query: "${query}" — No matches found across ${mdBlobs.length} .md file(s).`,
+            },
+          ],
+        };
+      }
+
+      // Tier 2: Fallback to GitHub Code Search API when vault exceeds 45 .md files
+      const q = encodeURIComponent(`${query} repo:${repoSlug} extension:md`);
+      const searchUrl = `https://api.github.com/search/code?q=${q}&per_page=${Math.min(max_results, 30)}`;
+      const res = await fetch(searchUrl, {
+        headers: {
+          Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+          Accept: "application/vnd.github.text-match+json",
+          "User-Agent": "InkBridge-MCP/1.0",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(`GitHub Search API ${res.status}: ${data.message || res.statusText}`);
+      }
+
+      const hits: string[] = [];
+      for (const item of data.items || []) {
+        const fragments = (item.text_matches || [])
+          .map((m: any) => m.fragment?.replace(/\s+/g, " ").trim().slice(0, 220))
+          .filter(Boolean);
+        if (fragments.length > 0) {
+          for (const frag of fragments) {
+            if (hits.length < max_results) hits.push(`${item.path}: ${frag}`);
+          }
+        } else if (hits.length < max_results) {
+          hits.push(`${item.path}: (matched in file)`);
+        }
+      }
+
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              hits.length > 0
+                ? `GitHub Repo: ${repoSlug} | Query: "${query}" (${hits.length} match${hits.length === 1 ? "" : "es"})\n${hits.join("\n")}`
+                : `GitHub Repo: ${repoSlug} | Query: "${query}" — No matches found.`,
+          },
+        ],
+      };
+    }
+  );
+
+  // 3. READ: Fetch full file content + blob SHA (use once per file, then use diffs)
   server.tool(
     "read_md_file",
     `Read the full content and current blob SHA of a Markdown (.md) file from the GitHub repository (${repoSlug}).`,
@@ -109,7 +221,7 @@ function buildServer(env: Env) {
     }
   );
 
-  // 3. DELTA DIFF: Fetch ONLY new changes since a commit (saves massive context tokens)
+  // 4. DELTA DIFF: Fetch ONLY new changes since a commit (saves massive context tokens)
   server.tool(
     "get_recent_changes",
     `Fetch ONLY the unified GitHub commit patch diff of recent .md edits in ${repoSlug} without re-downloading full files.`,
@@ -143,7 +255,7 @@ function buildServer(env: Env) {
     }
   );
 
-  // 4. PATCH: Surgical search-and-replace update (Claude sends only changed lines)
+  // 5. PATCH: Surgical search-and-replace update (Claude sends only changed lines)
   server.tool(
     "patch_md_file",
     `Update a specific section of an existing .md file in the GitHub repository (${repoSlug}) via exact search-and-replace and commit to GitHub.`,
@@ -187,7 +299,7 @@ function buildServer(env: Env) {
     }
   );
 
-  // 5. WRITE / APPEND: Create a new .md file, overwrite, or append to the end
+  // 6. WRITE / APPEND: Create a new .md file, overwrite, or append to the end
   server.tool(
     "write_md_file",
     `Create a new .md file, append to the end of an existing one, or overwrite it and commit directly to the GitHub repository (${repoSlug}).`,
