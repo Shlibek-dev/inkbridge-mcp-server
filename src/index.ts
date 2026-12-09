@@ -56,7 +56,7 @@ function buildServer(env: Env) {
       version: "1.2.0",
     },
     {
-      instructions: `GitHub Markdown (.md) vault connector for ${repoSlug} (branch: ${branchName}). Use these tools whenever searching, reading, diffing, patching, writing, moving/renaming, or deleting Markdown (.md) files in the configured GitHub repository. Prefer search_md_vault to locate keywords across files, get_recent_changes for delta diffs, patch_md_file for targeted edits, and write_md_file with mode 'append' for adding to logs or notes. Prefer read_md_section to read a specific heading from large files instead of read_md_file to minimize context usage.`,
+      instructions: `GitHub Markdown (.md) vault connector for ${repoSlug} (branch: ${branchName}). Use these tools whenever searching, reading, diffing, patching, writing, moving/renaming, or deleting Markdown (.md) files in the configured GitHub repository. Prefer search_md_vault to locate keywords across files, get_recent_changes for delta diffs, patch_md_file for targeted edits, and write_md_file with mode 'append' for adding to logs or notes. Prefer read_md_section over read_md_file for large files: call it with no heading first to list a file's headings (TOC), then with heading to extract just the section you need — this minimizes context usage.`,
     }
   );
 
