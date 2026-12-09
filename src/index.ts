@@ -203,7 +203,7 @@ function buildServer(env: Env) {
     {
       path: z
         .string()
-        .describe("GitHub repository file path, e.g. 'Lura_ID.md' or 'scenes/SC-0018.md'"),
+        .describe("GitHub repository file path, e.g. 'report.md' or 'archive/report03.md'"),
     },
     async ({ path }) => {
       const branch = branchName;
@@ -227,7 +227,7 @@ server.tool(
   {
     path: z
       .string()
-      .describe("GitHub repository file path, e.g. 'Lura_ID.md' or 'projects/roadmap.md'"),
+      .describe("GitHub repository file path, e.g. 'testing.md' or 'projects/roadmap.md'"),
     heading: z
       .string()
       .optional()
