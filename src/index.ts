@@ -53,10 +53,10 @@ function buildServer(env: Env) {
   const server = new McpServer(
     {
       name: "InkBridge MCP",
-      version: "1.1.0",
+      version: "1.2.0",
     },
     {
-      instructions: `GitHub Markdown (.md) vault connector for ${repoSlug} (branch: ${branchName}). Use these tools whenever searching, reading, diffing, patching, or writing Markdown (.md) files in the configured GitHub repository. Prefer search_md_vault to locate keywords across files, get_recent_changes for delta diffs, patch_md_file for targeted edits, and write_md_file with mode 'append' for adding to logs or notes.`,
+      instructions: `GitHub Markdown (.md) vault connector for ${repoSlug} (branch: ${branchName}). Use these tools whenever searching, reading, diffing, patching, writing, moving/renaming, or deleting Markdown (.md) files in the configured GitHub repository. Prefer search_md_vault to locate keywords across files, get_recent_changes for delta diffs, patch_md_file for targeted edits, and write_md_file with mode 'append' for adding to logs or notes.`,
     }
   );
 
@@ -117,7 +117,6 @@ function buildServer(env: Env) {
         const needle = case_sensitive ? query : query.toLowerCase();
         const hits: string[] = [];
 
-        // Fetch blobs in batches of 6 to respect simultaneous connection limits cleanly
         for (let i = 0; i < mdBlobs.length && hits.length < max_results; i += 6) {
           const batch = mdBlobs.slice(i, i + 6);
           const blobs = await Promise.all(
@@ -350,6 +349,158 @@ function buildServer(env: Env) {
           {
             type: "text",
             text: `Saved ${path} to GitHub repo ${repoSlug} (${mode}, commit ${res.commit.sha.slice(0, 7)}).`,
+          },
+        ],
+      };
+    }
+  );
+
+  // 7. MOVE / RENAME: Atomically rename or move a .md file across directories in a single commit
+  server.tool(
+    "move_md_file",
+    `Rename a Markdown (.md) file or move it to another folder/directory in the GitHub repository (${repoSlug}) in a single atomic Git commit without re-downloading its contents.`,
+    {
+      from_path: z.string().describe("Current .md file path in GitHub, e.g. 'notes/draft.md'"),
+      to_path: z.string().describe("New .md file path in GitHub, e.g. 'archive/2026/final.md'"),
+      overwrite: z
+        .boolean()
+        .default(false)
+        .describe("Whether to overwrite if a file already exists at to_path (default: false)"),
+      message: z.string().optional().describe("Short GitHub commit message"),
+    },
+    async ({ from_path, to_path, overwrite, message }) => {
+      const src = from_path.replace(/^\/+/, "");
+      const dst = to_path.replace(/^\/+/, "");
+
+      if (!src.endsWith(".md") || !dst.endsWith(".md")) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "Both from_path and to_path must end with .md." }],
+        };
+      }
+      if (src === dst) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "from_path and to_path are identical." }],
+        };
+      }
+
+      const branch = branchName;
+      const ref = await ghFetch(env, `/git/ref/heads/${branch}`);
+      const headCommitSha: string = ref.object.sha;
+      const headCommit = await ghFetch(env, `/git/commits/${headCommitSha}`);
+      const baseTreeSha: string = headCommit.tree.sha;
+
+      const tree = await ghFetch(env, `/git/trees/${baseTreeSha}?recursive=1`);
+      const entries: any[] = tree.tree || [];
+
+      const srcEntry = entries.find((item: any) => item.type === "blob" && item.path === src);
+      if (!srcEntry) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Move failed: source file '${src}' not found.` }],
+        };
+      }
+
+      const dstEntry = entries.find((item: any) => item.type === "blob" && item.path === dst);
+      if (dstEntry && !overwrite) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Move blocked: destination '${dst}' already exists. Pass overwrite: true to replace it.`,
+            },
+          ],
+        };
+      }
+
+      const newTree = await ghFetch(env, `/git/trees`, {
+        method: "POST",
+        body: JSON.stringify({
+          base_tree: baseTreeSha,
+          tree: [
+            { path: dst, mode: srcEntry.mode || "100644", type: "blob", sha: srcEntry.sha },
+            { path: src, mode: srcEntry.mode || "100644", type: "blob", sha: null },
+          ],
+        }),
+      });
+
+      const newCommit = await ghFetch(env, `/git/commits`, {
+        method: "POST",
+        body: JSON.stringify({
+          message: message || `InkBridge move: ${src} -> ${dst}`,
+          tree: newTree.sha,
+          parents: [headCommitSha],
+        }),
+      });
+
+      await ghFetch(env, `/git/refs/heads/${branch}`, {
+        method: "PATCH",
+        body: JSON.stringify({ sha: newCommit.sha, force: false }),
+      });
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Moved ${src} -> ${dst} in GitHub repo ${repoSlug} (commit ${newCommit.sha.slice(0, 7)}).`,
+          },
+        ],
+      };
+    }
+  );
+
+  // 8. DELETE: Remove an obsolete .md file with explicit confirmation guardrail
+  server.tool(
+    "delete_md_file",
+    `Delete an existing Markdown (.md) file from the GitHub repository (${repoSlug}). Requires confirm: true and blocks deleting root README.md.`,
+    {
+      path: z.string().describe("Path to the .md file to delete in GitHub (must end with .md)"),
+      confirm: z
+        .boolean()
+        .describe("Must be set to true to confirm deletion of the file in GitHub"),
+      message: z.string().optional().describe("Short GitHub commit message"),
+    },
+    async ({ path, confirm, message }) => {
+      const target = path.replace(/^\/+/, "");
+
+      if (!confirm) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "Delete aborted: set confirm: true to delete a file." }],
+        };
+      }
+      if (!target.endsWith(".md")) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "Only .md files can be deleted via InkBridge." }],
+        };
+      }
+      if (target.toLowerCase() === "readme.md") {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "Delete blocked: root README.md is protected." }],
+        };
+      }
+
+      const branch = branchName;
+      const existing = await ghFetch(env, `/contents/${encodeURI(target)}?ref=${branch}`);
+
+      const res = await ghFetch(env, `/contents/${encodeURI(target)}`, {
+        method: "DELETE",
+        body: JSON.stringify({
+          message: message || `InkBridge delete: ${target}`,
+          sha: existing.sha,
+          branch,
+        }),
+      });
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Deleted ${target} from GitHub repo ${repoSlug} (commit ${res.commit.sha.slice(0, 7)}).`,
           },
         ],
       };
