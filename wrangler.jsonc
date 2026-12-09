@@ -6,7 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
     "GITHUB_OWNER": "Shlibek-dev",
-    "GITHUB_REPO": "claude-md-vault",
+    "GITHUB_REPO": "inkbridge-mcp-server",
     "GITHUB_BRANCH": "main"
   }
 }
