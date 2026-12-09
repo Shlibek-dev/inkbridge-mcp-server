@@ -6,7 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
     "GITHUB_OWNER": "Shlibek-dev",
-    "GITHUB_REPO": "claude-md-vault",
+    "GITHUB_REPO": "blueprints",
     "GITHUB_BRANCH": "main"
   }
 }
