@@ -56,7 +56,7 @@ function buildServer(env: Env) {
       version: "1.2.0",
     },
     {
-      instructions: `GitHub Markdown (.md) vault connector for ${repoSlug} (branch: ${branchName}). Use these tools whenever searching, reading, diffing, patching, writing, moving/renaming, or deleting Markdown (.md) files in the configured GitHub repository. Prefer search_md_vault to locate keywords across files, get_recent_changes for delta diffs, patch_md_file for targeted edits, and write_md_file with mode 'append' for adding to logs or notes.`,
+      instructions: `GitHub Markdown (.md) vault connector for ${repoSlug} (branch: ${branchName}). Use these tools whenever searching, reading, diffing, patching, writing, moving/renaming, or deleting Markdown (.md) files in the configured GitHub repository. Prefer search_md_vault to locate keywords across files, get_recent_changes for delta diffs, patch_md_file for targeted edits, and write_md_file with mode 'append' for adding to logs or notes. Prefer read_md_section to read a specific heading from large files instead of read_md_file to minimize context usage.`,
     }
   );
 
@@ -214,6 +214,100 @@ function buildServer(env: Env) {
           {
             type: "text",
             text: `GitHub Repo: ${repoSlug}\nFILE: ${file.path} | SHA: ${file.sha}\n---\n${content}`,
+          },
+        ],
+      };
+    }
+  );
+
+  // READ SECTION: Extract only a specific Markdown heading and its sub-content (saves tokens on large files)
+  server.tool(
+    "read_md_section",
+    `Read only a specific Markdown heading section (and its nested subheadings) from a .md file in the GitHub repository (${repoSlug}) without loading the entire document into context.`,
+    {
+      path: z
+        .string()
+        .describe("GitHub repository file path, e.g. 'Lura_ID.md' or 'projects/roadmap.md'"),
+      heading: z
+        .string()
+        .min(1)
+        .describe("Heading title to extract, with or without leading '#' (e.g. 'Milestones' or '## Milestones')"),
+      include_subheadings: z
+        .boolean()
+        .default(true)
+        .describe("Include nested deeper subheadings under the matched section (default: true)"),
+    },
+    async ({ path, heading, include_subheadings }) => {
+      if (!path.endsWith(".md")) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "Only .md files are supported." }],
+        };
+      }
+
+      const branch = branchName;
+      const file = await ghFetch(env, `/contents/${encodeURI(path)}?ref=${branch}`);
+      const content = decodeBase64(file.content || "");
+      const lines = content.split(/\r?\n/);
+
+      const targetTitle = heading.replace(/^#+\s*/, "").trim().toLowerCase();
+      let inCodeFence = false;
+      let startIdx = -1;
+      let startLevel = 0;
+      const availableHeadings: string[] = [];
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (/^\s*(```|~~~)/.test(line)) {
+          inCodeFence = !inCodeFence;
+          continue;
+        }
+        if (inCodeFence) continue;
+
+        const match = line.match(/^(#{1,6})\s+(.+?)\s*#*$/);
+        if (!match) continue;
+
+        const level = match[1].length;
+        const title = match[2].trim();
+        availableHeadings.push(`${"#".repeat(level)} ${title}`);
+
+        if (startIdx === -1 && title.toLowerCase() === targetTitle) {
+          startIdx = i;
+          startLevel = level;
+        } else if (startIdx !== -1) {
+          const shouldStop = include_subheadings ? level <= startLevel : true;
+          if (shouldStop) {
+            const slice = lines.slice(startIdx, i).join("\n").trim();
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `GitHub Repo: ${repoSlug}\nFILE: ${file.path} (lines ${startIdx + 1}-${i})\n---\n${slice}`,
+                },
+              ],
+            };
+          }
+        }
+      }
+
+      if (startIdx !== -1) {
+        const slice = lines.slice(startIdx).join("\n").trim();
+        return {
+          content: [
+            {
+              type: "text",
+              text: `GitHub Repo: ${repoSlug}\nFILE: ${file.path} (lines ${startIdx + 1}-${lines.length})\n---\n${slice}`,
+            },
+          ],
+        };
+      }
+
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: `Heading "${heading}" not found in ${file.path}.\nAvailable headings:\n${availableHeadings.join("\n") || "(none)"}`,
           },
         ],
       };
