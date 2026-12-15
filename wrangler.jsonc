@@ -6,7 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
     "GITHUB_OWNER": "Shlibek-dev",
-    "GITHUB_REPO": "blueprints",
+    "GITHUB_REPO": "dotpush-doc",
     "GITHUB_BRANCH": "main"
   }
 }
